@@ -1,0 +1,53 @@
+# Windows x64 的 FreeRDP 组件构建（mingw-w64 交叉编译，wfreerdp.exe）。产物是 rdp2tcp2 包。
+# 与 revision 1 的区别：用 FreeRDP 内置 RC4/MD4，不再依赖 OpenSSL legacy 模块（包里没带它，许可证阶段会报 Failed to allocate RC4）。
+# 触发：推送到 build-win 分支。产物在 Actions 的 artifact「freerdp-windows-x64」里；发布 Release 前先核对 sha256 和包内 manifest.name。
+# 改构建参数或补丁时同步改 build/package_freerdp_windows.py 的 PATCH_REVISION，否则已装用户不会更新。
+name: build-windows
+on:
+  push:
+    branches: [build-win]
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64 mingw-w64-x86-64-dev cmake make perl
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+          x86_64-w64-mingw32-gcc --version | head -1
+          x86_64-w64-mingw32-gcc -v 2>&1 | grep -i "thread model"
+      - name: Locate runtime DLLs
+        run: |
+          GCC_DLL=$(find /usr -name libgcc_s_seh-1.dll 2>/dev/null | grep -i posix | head -1)
+          PTHREAD_DLL=$(find /usr -name libwinpthread-1.dll 2>/dev/null | head -1)
+          echo "libgcc_s_seh-1.dll: $GCC_DLL"; echo "libwinpthread-1.dll: $PTHREAD_DLL"
+          test -f "$GCC_DLL" && test -f "$PTHREAD_DLL"
+          echo "MINGW_LIB=/usr/x86_64-w64-mingw32" >> $GITHUB_ENV
+          echo "MINGW_GCC_LIB=$(dirname "$GCC_DLL")" >> $GITHUB_ENV
+          echo "MINGW_PTHREAD_DLL=$PTHREAD_DLL" >> $GITHUB_ENV
+      - name: Fetch FreeRDP 3.17.2 and apply patch
+        run: |
+          mkdir -p build/.deps && cd build/.deps
+          git clone -q https://github.com/FreeRDP/FreeRDP.git
+          cd FreeRDP && git checkout -q 955ad49545919c35ed731bc7716b26ddf888833a
+          git apply "$GITHUB_WORKSPACE/build/freerdp-rdp2tcp-connect-order.patch"
+          git log -1 --format=%H
+      - name: Build and package
+        run: cd build && python3 package_freerdp_windows.py
+      - name: Verify package (RC4 must not come from OpenSSL legacy)
+        run: |
+          cd build/artifacts && mkdir x && tar -xzf freerdp-*-win32-x64.tar.gz -C x
+          cat x/freerdp/manifest.json
+          ls -la x/freerdp/bin
+          echo "EVP_rc4 refs in libwinpr3.dll: $(strings -a x/freerdp/bin/libwinpr3.dll | grep -c '^EVP_rc4$')"
+          strings -a x/freerdp/bin/libwinpr3.dll | grep -c '^EVP_rc4$' | grep -qx 0
+          grep -c "old-license" <(strings -a x/freerdp/bin/libfreerdp-client3.dll) || true
+          rm -rf x
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freerdp-windows-x64
+          path: build/artifacts/freerdp-*.tar.gz*

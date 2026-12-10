@@ -1,0 +1,41 @@
+diff --git a/channels/rdp2tcp/client/rdp2tcp_main.c b/channels/rdp2tcp/client/rdp2tcp_main.c
+index 69ad856..f8a4058 100644
+--- a/channels/rdp2tcp/client/rdp2tcp_main.c
++++ b/channels/rdp2tcp/client/rdp2tcp_main.c
+@@ -248,8 +248,8 @@ static void channel_initialized(Plugin* plugin)
+ 	WINPR_ASSERT(!plugin->writeComplete);
+ 	plugin->writeComplete = CreateEvent(NULL, TRUE, FALSE, NULL);
+ 
+-	WINPR_ASSERT(!plugin->copyThread);
+-	plugin->copyThread = CreateThread(NULL, 0, copyThread, plugin, 0, NULL);
++	/* Start the copy thread only after the channel has opened. The child may
++	 * immediately write HELLO during logon; writing before CONNECTED fails. */
+ }
+ 
+ static VOID VCAPITYPE VirtualChannelInitEventEx(LPVOID lpUserParam, LPVOID pInitHandle, UINT event,
+@@ -273,7 +273,13 @@ static VOID VCAPITYPE VirtualChannelInitEventEx(LPVOID lpUserParam, LPVOID pInit
+ 			        pInitHandle, &plugin->openHandle, RDP2TCP_DVC_CHANNEL_NAME,
+ 			        VirtualChannelOpenEventEx) != CHANNEL_RC_OK)
+ 				return;
+-
++			WINPR_ASSERT(!plugin->copyThread);
++			plugin->copyThread = CreateThread(NULL, 0, copyThread, plugin, 0, NULL);
++			if (!plugin->copyThread)
++			{
++				WLog_ERR(TAG, "cannot start rdp2tcp copy thread");
++				closeChannel(plugin);
++			}
+ 			break;
+ 
+ 		case CHANNEL_EVENT_DISCONNECTED:
+@@ -314,8 +320,8 @@ FREERDP_ENTRY_POINT(BOOL VCAPITYPE VirtualChannelEntryEx(PCHANNEL_ENTRY_POINTS p
+ 
+ 	CHANNEL_DEF channelDef = { 0 };
+ 	strncpy(channelDef.name, RDP2TCP_DVC_CHANNEL_NAME, sizeof(channelDef.name));
+-	channelDef.options =
+-	    CHANNEL_OPTION_INITIALIZED | CHANNEL_OPTION_ENCRYPT_RDP | CHANNEL_OPTION_COMPRESS_RDP;
++	channelDef.options = CHANNEL_OPTION_INITIALIZED | CHANNEL_OPTION_ENCRYPT_RDP |
++	                     CHANNEL_OPTION_COMPRESS_RDP | CHANNEL_OPTION_SHOW_PROTOCOL;
+ 
+ 	if (pEntryPointsEx->pVirtualChannelInitEx(plugin, NULL, pInitHandle, &channelDef, 1,
+ 	                                          VIRTUAL_CHANNEL_VERSION_WIN2000,
